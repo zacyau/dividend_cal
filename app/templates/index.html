@@ -1,0 +1,280 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="description" content="计算股票分红多少年能覆盖买入成本，支持红利再投入与不再投入两种策略对比" />
+  <title>分红回本年限计算器</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%231e40af'/%3E%3Cpath d='M9 21l5-7 4 4 5-9' fill='none' stroke='%23fff' stroke-width='2.5' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E" />
+  <script>
+    (function () {
+      try {
+        var saved = localStorage.getItem('dividend-theme');
+        var dark = saved === 'dark' || (!saved && window.matchMedia('(prefers-color-scheme: dark)').matches);
+        if (dark) document.documentElement.setAttribute('data-theme', 'dark');
+      } catch (e) {}
+    })();
+  </script>
+  <link rel="stylesheet" href="/static/css/app.css?v={{ asset_version }}" />
+</head>
+<body>
+  <div id="app" v-cloak>
+    <nav class="topbar">
+      <a class="brand" href="/" aria-label="分红回本年限计算器">
+        <svg class="brand-mark" viewBox="0 0 32 32" aria-hidden="true">
+          <rect width="32" height="32" rx="8" fill="currentColor" />
+          <path d="M9 21l5-7 4 4 5-9" fill="none" stroke="#fff" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" />
+        </svg>
+        <span class="brand-name">分红回本年限计算器</span>
+      </a>
+      <div class="topbar-actions">
+        <div class="source-pill" :class="'source-' + health.status" :title="healthTitle">
+          <span class="dot"></span>
+          <span>[[ healthLabel ]]</span>
+        </div>
+        <button type="button" class="icon-btn" @click="toggleTheme" :aria-label="isDark ? '切换到浅色模式' : '切换到深色模式'">
+          <svg v-if="isDark" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><circle cx="12" cy="12" r="4" /><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4" /></svg>
+          <svg v-else viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z" /></svg>
+        </button>
+      </div>
+    </nav>
+
+    <main class="layout">
+      <aside class="panel param-panel">
+        <form @submit.prevent="calculate" novalidate>
+          <div class="field">
+            <label class="field-label" for="stock-input">股票</label>
+            <div class="combobox" ref="comboboxRef">
+              <div v-if="selectedStock" class="selected-chip">
+                <span class="chip-code">[[ selectedStock.代码 ]]</span>
+                <span class="chip-name">[[ selectedStock.名称 ]]</span>
+                <button type="button" class="chip-clear" @click="clearSelection" aria-label="清除已选股票">
+                  <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M6 6l12 12M18 6L6 18" /></svg>
+                </button>
+              </div>
+              <div v-else class="input-wrap">
+                <svg class="input-icon" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><circle cx="11" cy="11" r="7" /><path d="M20 20l-3.5-3.5" /></svg>
+                <input
+                  id="stock-input"
+                  ref="stockInputRef"
+                  v-model="searchKeyword"
+                  @input="onSearchInput"
+                  @keydown="onSearchKeydown"
+                  @focus="onSearchFocus"
+                  autocomplete="off"
+                  role="combobox"
+                  aria-autocomplete="list"
+                  :aria-expanded="dropdownOpen ? 'true' : 'false'"
+                  aria-controls="stock-listbox"
+                  placeholder="输入代码或名称，如 600519"
+                />
+              </div>
+              <ul v-if="dropdownOpen" id="stock-listbox" class="listbox" role="listbox">
+                <li v-if="searching" class="listbox-hint">搜索中…</li>
+                <li v-else-if="!searchKeyword.trim()" class="listbox-hint">输入代码或名称开始搜索</li>
+                <li v-else-if="!searchResults.length" class="listbox-hint">未找到匹配的股票</li>
+                <li
+                  v-for="(s, i) in searchResults"
+                  :key="s.代码"
+                  class="listbox-option"
+                  :class="{ active: i === activeIndex }"
+                  role="option"
+                  :aria-selected="i === activeIndex ? 'true' : 'false'"
+                  @mousedown.prevent="selectStock(s)"
+                  @mousemove="activeIndex = i"
+                >
+                  <span class="opt-code" v-html="highlight(s.代码)"></span>
+                  <span class="opt-name" v-html="highlight(s.名称)"></span>
+                </li>
+              </ul>
+            </div>
+          </div>
+
+          <div class="field">
+            <label class="field-label" for="buy-year">买入年份</label>
+            <div class="select-wrap">
+              <select id="buy-year" v-model="buyYear">
+                <option value="" disabled>选择买入年份</option>
+                <option v-for="y in yearOptions" :key="y" :value="y">[[ y ]]</option>
+              </select>
+              <svg class="select-arrow" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M6 9l6 6 6-6" /></svg>
+            </div>
+          </div>
+
+          <div class="field">
+            <div class="field-label-row">
+              <label class="field-label" for="buy-price">买入价格</label>
+              <span class="optional">可选</span>
+            </div>
+            <div class="affix-input">
+              <span class="prefix">¥</span>
+              <input id="buy-price" v-model="buyPrice" type="number" inputmode="decimal" step="0.01" min="0" placeholder="留空取当年首个交易日收盘价" />
+            </div>
+          </div>
+
+          <div class="field">
+            <label class="field-label" for="buy-shares">买入股数</label>
+            <div class="affix-input">
+              <input id="buy-shares" v-model="buyShares" type="number" inputmode="numeric" step="100" min="1" />
+              <span class="suffix">股</span>
+            </div>
+            <div class="presets">
+              <button v-for="p in presets" :key="p" type="button" class="preset" :class="{ active: Number(buyShares) === p }" @click="buyShares = p">[[ p.toLocaleString('zh-CN') ]]</button>
+            </div>
+          </div>
+
+          <button type="submit" class="btn-primary" :disabled="!canCalculate || loading">
+            <span v-if="loading" class="spinner" aria-hidden="true"></span>
+            <span>[[ loading ? '计算中…' : '开始计算' ]]</span>
+          </button>
+        </form>
+        <p class="panel-foot">数据来源 baostock · 仅供参考，不构成投资建议</p>
+      </aside>
+
+      <section class="content" ref="contentRef">
+        <div v-if="error" class="alert" role="alert">
+          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><circle cx="12" cy="12" r="9" /><path d="M12 8v5M12 16h.01" /></svg>
+          <span>[[ error ]]</span>
+          <button type="button" class="alert-close" @click="error = ''" aria-label="关闭提示">
+            <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M6 6l12 12M18 6L6 18" /></svg>
+          </button>
+        </div>
+
+        <div v-if="loading" class="stack" aria-live="polite" aria-busy="true">
+          <div class="skeleton" style="height: 72px"></div>
+          <div class="skeleton-grid">
+            <div class="skeleton" v-for="i in 2" :key="i" style="height: 220px"></div>
+          </div>
+          <div class="skeleton" style="height: 380px"></div>
+        </div>
+
+        <div v-else-if="!result" class="empty-state">
+          <svg class="empty-illustration" viewBox="0 0 200 120" aria-hidden="true">
+            <rect x="20" y="60" width="22" height="40" rx="4" class="illus-bar b1" />
+            <rect x="50" y="48" width="22" height="52" rx="4" class="illus-bar b2" />
+            <rect x="80" y="36" width="22" height="64" rx="4" class="illus-bar b3" />
+            <rect x="110" y="52" width="22" height="48" rx="4" class="illus-bar b4" />
+            <rect x="140" y="26" width="22" height="74" rx="4" class="illus-bar b5" />
+            <path d="M20 88 L71 76 L122 64 L173 44" class="illus-line" />
+            <line x1="20" y1="70" x2="180" y2="70" class="illus-cost" />
+          </svg>
+          <h2>输入参数，开始计算回本周期</h2>
+          <p>搜索一只 A 股，设定买入年份、价格与股数，对比“红利再投入”和“不再投入”两种策略各需多少年靠分红收回成本。</p>
+          <ul class="empty-hints">
+            <li><span class="hint-dot"></span>买入价格留空时取买入年首个交易日收盘价</li>
+            <li><span class="hint-dot"></span>再投入按 A 股规则以 100 股整数倍买入</li>
+            <li><span class="hint-dot"></span>送股与转增会增加持股数量</li>
+          </ul>
+        </div>
+
+        <template v-else>
+          <header class="result-head">
+            <div class="stock-title">
+              <h1 class="stock-name">[[ selectedStock ? selectedStock.名称 : result.stock_code ]]</h1>
+              <span class="stock-code">[[ result.stock_code ]]</span>
+            </div>
+            <p class="meta">
+              [[ result.buy_year ]] 年买入 · ¥[[ result.buy_price.toFixed(2) ]] × [[ fmtInt(result.buy_shares) ]] 股
+              · 成本 <strong>[[ money(result.total_cost) ]]</strong>
+            </p>
+            <div class="verdict">
+              <span class="verdict-text">[[ verdict ]]</span>
+              <span v-if="dividendDiff > 0" class="verdict-chip">再投入多拿 [[ money(dividendDiff) ]] 分红</span>
+            </div>
+          </header>
+
+          <div class="kpi-grid">
+            <article class="kpi" v-for="card in kpiCards" :key="card.key" :class="'kpi-' + card.key">
+              <header class="kpi-head">
+                <span class="kpi-dot"></span>
+                <h3>[[ card.title ]]</h3>
+                <span v-if="card.badge" class="kpi-badge">[[ card.badge ]]</span>
+              </header>
+              <div class="kpi-main">
+                <div class="ring" :style="card.ringStyle" :aria-label="'回本比例 ' + card.ratio + '%'">
+                  <svg viewBox="0 0 80 80">
+                    <circle class="ring-track" cx="40" cy="40" r="34" />
+                    <circle class="ring-value" cx="40" cy="40" r="34" />
+                  </svg>
+                  <div class="ring-center">
+                    <span class="ring-number">[[ card.ratio >= 100 ? '100%' : card.ratio.toFixed(0) + '%' ]]</span>
+                    <span class="ring-label">回本比例</span>
+                  </div>
+                </div>
+                <div class="kpi-primary">
+                  <span class="kpi-label">回本年限</span>
+                  <span class="kpi-value" :class="{ muted: card.years === null }">[[ card.years === null ? '尚未回本' : card.years + ' 年' ]]</span>
+                  <span class="kpi-sub">[[ card.sub ]]</span>
+                </div>
+              </div>
+              <dl class="kpi-stats">
+                <div><dt>累计现金分红</dt><dd>[[ money(card.displayTotal) ]]</dd></div>
+                <div><dt>最终持股</dt><dd>[[ fmtInt(card.finalShares) ]] 股</dd></div>
+                <div v-if="card.reinvested !== undefined"><dt>再投入金额</dt><dd>[[ money(card.reinvested) ]]</dd></div>
+                <div v-if="card.remaining !== undefined"><dt>剩余现金</dt><dd>[[ money(card.remaining) ]]</dd></div>
+              </dl>
+            </article>
+          </div>
+
+          <div class="card chart-card">
+            <div class="card-head">
+              <h3>分红走势</h3>
+              <div class="segmented" role="tablist">
+                <button v-for="m in chartModes" :key="m.id" type="button" role="tab" :class="{ active: chartMode === m.id }" :aria-selected="chartMode === m.id ? 'true' : 'false'" @click="chartMode = m.id">[[ m.label ]]</button>
+              </div>
+            </div>
+            <div ref="chartEl" class="chart"></div>
+          </div>
+
+          <div class="card table-card">
+            <div class="card-head">
+              <h3>年度明细</h3>
+              <div class="head-actions">
+                <div class="segmented" role="tablist">
+                  <button type="button" role="tab" :class="{ active: tableTab === 'without' }" :aria-selected="tableTab === 'without' ? 'true' : 'false'" @click="tableTab = 'without'">不再投入</button>
+                  <button type="button" role="tab" :class="{ active: tableTab === 'with' }" :aria-selected="tableTab === 'with' ? 'true' : 'false'" @click="tableTab = 'with'">再投入</button>
+                </div>
+                <button type="button" class="btn-ghost" @click="exportCsv">
+                  <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v12M7 10l5 5 5-5M4 19h16" /></svg>
+                  导出 CSV
+                </button>
+              </div>
+            </div>
+            <div class="table-wrap">
+              <table class="data-table">
+                <thead>
+                  <tr>
+                    <th class="sticky">年份</th>
+                    <th v-for="col in tableColumns" :key="col.key" :class="col.align">[[ col.label ]]</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  <tr v-for="(row, idx) in tableRows" :key="row.year" :class="{ 'row-payback': idx === paybackRowIndex }">
+                    <td class="sticky">
+                      [[ row.year ]]
+                      <span v-if="idx === paybackRowIndex" class="tag-payback">回本</span>
+                    </td>
+                    <td v-for="col in tableColumns" :key="col.key" :class="[col.align, 'num-cell']">[[ col.format(row[col.key], row) ]]</td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </template>
+      </section>
+    </main>
+
+    <footer class="footer">
+      数据来源 baostock · 股价为不复权价 · 红利再投入按 100 股整数倍买入 · 仅供参考，不构成投资建议
+    </footer>
+
+    <div class="toast" v-if="toast" role="status">[[ toast ]]</div>
+  </div>
+
+  <script src="/static/vendor/vue.global.prod.js"></script>
+  <script src="/static/vendor/echarts.min.js"></script>
+  <script>window.__APP_CONFIG__ = { currentYear: {{ current_year }}, minBuyYear: {{ min_buy_year }} };</script>
+  <script src="/static/js/charts.js?v={{ asset_version }}"></script>
+  <script src="/static/js/app.js?v={{ asset_version }}"></script>
+</body>
+</html>
